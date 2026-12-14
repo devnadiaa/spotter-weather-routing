@@ -1,0 +1,296 @@
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+from math import radians, sin, cos, sqrt, atan2
+
+from .weather_service import get_weather_forecast, get_weather_at_eta
+from .risk_engine import calculate_weather_risk
+
+
+MILES_TO_METERS = 1609.344
+DHAKA_TIMEZONE = ZoneInfo("Asia/Dhaka")
+
+RISK_VALUES = {
+    "Low": 1,
+    "Moderate": 2,
+    "High": 3,
+    "Severe": 4,
+    "No Travel": 5,
+}
+
+
+def calculate_distance(point1, point2):
+    earth_radius = 6371000
+
+    lat1 = radians(point1["lat"])
+    lat2 = radians(point2["lat"])
+
+    lat_difference = radians(point2["lat"] - point1["lat"])
+    lon_difference = radians(point2["lon"] - point1["lon"])
+
+    value = (
+        sin(lat_difference / 2) ** 2
+        + cos(lat1) * cos(lat2)
+        * sin(lon_difference / 2) ** 2
+    )
+
+    return earth_radius * 2 * atan2(
+        sqrt(value),
+        sqrt(1 - value)
+    )
+
+
+def interpolate_point(point1, point2, ratio):
+    return {
+        "lat": point1["lat"] + (
+            point2["lat"] - point1["lat"]
+        ) * ratio,
+        "lon": point1["lon"] + (
+            point2["lon"] - point1["lon"]
+        ) * ratio,
+    }
+
+
+def generate_checkpoints(route_points, interval_miles):
+    if not route_points:
+        return []
+
+    segment_distances = []
+    total_distance = 0
+
+    for index in range(len(route_points) - 1):
+        distance = calculate_distance(
+            route_points[index],
+            route_points[index + 1]
+        )
+
+        segment_distances.append(distance)
+        total_distance += distance
+
+    if total_distance == 0:
+        return []
+
+    interval_meters = interval_miles * MILES_TO_METERS
+
+    checkpoints = []
+    target_distance = interval_meters
+    traversed_distance = 0
+    segment_index = 0
+
+    while target_distance < total_distance:
+        while (
+            segment_index < len(segment_distances)
+            and traversed_distance + segment_distances[segment_index]
+            < target_distance
+        ):
+            traversed_distance += segment_distances[segment_index]
+            segment_index += 1
+
+        if segment_index >= len(segment_distances):
+            break
+
+        segment_distance = segment_distances[segment_index]
+
+        if segment_distance > 0:
+            ratio = (
+                target_distance - traversed_distance
+            ) / segment_distance
+
+            point = interpolate_point(
+                route_points[segment_index],
+                route_points[segment_index + 1],
+                ratio
+            )
+
+            checkpoints.append({
+                "checkpoint_number": len(checkpoints) + 1,
+                "distance_miles": round(
+                    target_distance / MILES_TO_METERS, 2
+                ),
+                "latitude": point["lat"],
+                "longitude": point["lon"],
+            })
+
+        target_distance += interval_meters
+
+    checkpoints.insert(0, {
+        "checkpoint_number": 0,
+        "distance_miles": 0,
+        "latitude": route_points[0]["lat"],
+        "longitude": route_points[0]["lon"],
+    })
+
+    checkpoints.append({
+        "checkpoint_number": len(checkpoints),
+        "distance_miles": round(
+            total_distance / MILES_TO_METERS, 2
+        ),
+        "latitude": route_points[-1]["lat"],
+        "longitude": route_points[-1]["lon"],
+    })
+
+    return checkpoints
+
+
+def get_departure_datetime(departure_time=None):
+    if not departure_time:
+        return datetime.now(DHAKA_TIMEZONE)
+
+    try:
+        parsed_time = datetime.fromisoformat(
+            departure_time.replace("Z", "+00:00")
+        )
+
+        if parsed_time.tzinfo is None:
+            parsed_time = parsed_time.replace(
+                tzinfo=DHAKA_TIMEZONE
+            )
+
+        return parsed_time
+
+    except (ValueError, TypeError):
+        raise ValueError(
+            "Invalid departure date and time. Please select a valid date and time."
+        )
+
+
+def analyze_route_weather(
+    route,
+    load_weight,
+    interval_miles,
+    departure_time=None
+):
+    checkpoints = generate_checkpoints(
+        route["points"],
+        interval_miles
+    )
+
+    if not checkpoints:
+        raise ValueError("Unable to generate route checkpoints.")
+
+    departure_datetime = get_departure_datetime(
+        departure_time
+    )
+
+    total_distance = route["distance_meters"]
+    total_travel_seconds = route["travel_time_seconds"]
+
+    results = []
+
+    for checkpoint in checkpoints:
+        distance_meters = (
+            checkpoint["distance_miles"] * MILES_TO_METERS
+        )
+
+        progress = min(
+            distance_meters / total_distance,
+            1
+        ) if total_distance else 0
+
+        eta = departure_datetime + timedelta(
+            seconds=total_travel_seconds * progress
+        )
+
+        weather_data = get_weather_forecast(
+            checkpoint["latitude"],
+            checkpoint["longitude"]
+        )
+
+        weather = get_weather_at_eta(
+            weather_data,
+            eta
+        )
+
+        risk = calculate_weather_risk(
+            {
+                "wind_speed": weather["wind_speed"],
+                "rainfall": weather["rainfall"],
+                "snowfall": weather["snowfall"],
+            },
+            load_weight
+        )
+
+        results.append({
+            **checkpoint,
+            "eta": eta.isoformat(),
+            "weather": weather,
+            "overall_risk": risk["overall_risk"],
+            "risk_details": risk["risk_details"],
+        })
+
+    return results
+
+
+def calculate_route_score(checkpoints):
+    if not checkpoints:
+        return {
+            "severe_checkpoints": 0,
+            "high_checkpoints": 0,
+            "severe_miles": 0,
+            "high_miles": 0,
+            "average_risk": 0,
+        }
+
+    severe_checkpoints = 0
+    high_checkpoints = 0
+
+    severe_miles = 0
+    high_miles = 0
+
+    weighted_risk = 0
+    total_miles = 0
+
+    for index in range(len(checkpoints) - 1):
+        current_checkpoint = checkpoints[index]
+        next_checkpoint = checkpoints[index + 1]
+
+        current_risk = current_checkpoint["overall_risk"]
+        next_risk = next_checkpoint["overall_risk"]
+
+        current_value = RISK_VALUES[current_risk]
+        next_value = RISK_VALUES[next_risk]
+
+        segment_risk = (
+            current_risk
+            if current_value >= next_value
+            else next_risk
+        )
+
+        segment_miles = (
+            next_checkpoint["distance_miles"]
+            - current_checkpoint["distance_miles"]
+        )
+
+        if segment_risk in ["Severe", "No Travel"]:
+            severe_miles += segment_miles
+
+        elif segment_risk == "High":
+            high_miles += segment_miles
+
+        weighted_risk += (
+            RISK_VALUES[segment_risk] * segment_miles
+        )
+
+        total_miles += segment_miles
+
+    for checkpoint in checkpoints:
+        risk = checkpoint["overall_risk"]
+
+        if risk in ["Severe", "No Travel"]:
+            severe_checkpoints += 1
+
+        elif risk == "High":
+            high_checkpoints += 1
+
+    average_risk = (
+        weighted_risk / total_miles
+        if total_miles > 0
+        else 0
+    )
+
+    return {
+        "severe_checkpoints": severe_checkpoints,
+        "high_checkpoints": high_checkpoints,
+        "severe_miles": round(severe_miles, 2),
+        "high_miles": round(high_miles, 2),
+        "average_risk": round(average_risk, 2),
+    }
