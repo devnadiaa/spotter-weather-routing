@@ -140,7 +140,7 @@ spotter-weather-routing/
 ### 1. Clone the Repository
 
 ```bash
-git clone YOUR_REPOSITORY_URL
+git clone https://github.com/devnadiaa/spotter-weather-routing.git
 cd spotter-weather-routing
 ```
 
