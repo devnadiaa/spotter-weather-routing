@@ -1,9 +1,7 @@
 import re
 import requests
-import time
-import threading
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 
 from django.core.cache import cache
@@ -11,14 +9,15 @@ from django.core.cache import cache
 
 BASE_URL = "https://api.open-meteo.com/v1/forecast"
 NWS_POINTS_URL = "https://api.weather.gov/points"
+
 CACHE_TIMEOUT = 21600
 STALE_CACHE_TIMEOUT = 86400
 NWS_CACHE_TIMEOUT = 3600
 NWS_POINTS_CACHE_TIMEOUT = 604800
-MAX_RETRIES = 2
-BATCH_SIZE = 5
-NWS_MAX_WORKERS = 6
-REQUEST_LOCK = threading.Lock()
+
+MAX_RETRIES = 1
+BATCH_SIZE = 50
+NWS_MAX_WORKERS = 12
 
 NWS_HEADERS = {
     "User-Agent": "SpotterRoute/1.0",
@@ -27,30 +26,19 @@ NWS_HEADERS = {
 
 
 def make_weather_request(params):
-    with REQUEST_LOCK:
-        for attempt in range(MAX_RETRIES + 1):
-            response = requests.get(
-                BASE_URL,
-                params=params,
-                timeout=10,
-            )
+    for attempt in range(MAX_RETRIES + 1):
+        response = requests.get(
+            BASE_URL,
+            params=params,
+            timeout=8,
+        )
 
-            if response.status_code == 429:
-                if attempt == MAX_RETRIES:
-                    response.raise_for_status()
+        if response.status_code == 429 and attempt < MAX_RETRIES:
+            response.close()
+            continue
 
-                retry_after = response.headers.get("Retry-After")
-
-                try:
-                    wait_time = float(retry_after)
-                except (TypeError, ValueError):
-                    wait_time = 2 ** (attempt + 1)
-
-                time.sleep(min(wait_time, 5))
-                continue
-
-            response.raise_for_status()
-            return response.json()
+        response.raise_for_status()
+        return response.json()
 
     raise requests.exceptions.RequestException(
         "Weather forecast is temporarily unavailable."
@@ -167,15 +155,15 @@ def fetch_nws_weather(latitude, longitude):
     points_data = cache.get(points_key)
 
     if not points_data:
-        points_response = requests.get(
+        response = requests.get(
             f"{NWS_POINTS_URL}/{latitude},{longitude}",
             headers=NWS_HEADERS,
             timeout=8,
         )
 
-        points_response.raise_for_status()
+        response.raise_for_status()
 
-        properties = points_response.json()["properties"]
+        properties = response.json()["properties"]
 
         points_data = {
             "hourly_url": properties.get("forecastHourly"),
@@ -202,37 +190,47 @@ def fetch_nws_weather(latitude, longitude):
     hourly_data = cache.get(forecast_key)
     grid_data = cache.get(grid_key)
 
+    requests_to_make = {}
+
     if not hourly_data:
-        hourly_response = requests.get(
-            hourly_url,
-            headers=NWS_HEADERS,
-            timeout=10,
-        )
-
-        hourly_response.raise_for_status()
-        hourly_data = hourly_response.json()
-
-        cache.set(
-            forecast_key,
-            hourly_data,
-            NWS_CACHE_TIMEOUT,
-        )
+        requests_to_make["hourly"] = hourly_url
 
     if not grid_data:
-        grid_response = requests.get(
-            grid_url,
-            headers=NWS_HEADERS,
-            timeout=10,
-        )
+        requests_to_make["grid"] = grid_url
 
-        grid_response.raise_for_status()
-        grid_data = grid_response.json()
+    if requests_to_make:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = {
+                executor.submit(
+                    requests.get,
+                    url,
+                    headers=NWS_HEADERS,
+                    timeout=10,
+                ): name
+                for name, url in requests_to_make.items()
+            }
 
-        cache.set(
-            grid_key,
-            grid_data,
-            NWS_CACHE_TIMEOUT,
-        )
+            for future in as_completed(futures):
+                name = futures[future]
+                response = future.result()
+
+                response.raise_for_status()
+                result = response.json()
+
+                if name == "hourly":
+                    hourly_data = result
+                    cache.set(
+                        forecast_key,
+                        hourly_data,
+                        NWS_CACHE_TIMEOUT,
+                    )
+                else:
+                    grid_data = result
+                    cache.set(
+                        grid_key,
+                        grid_data,
+                        NWS_CACHE_TIMEOUT,
+                    )
 
     hourly_periods = (
         hourly_data.get("properties", {})
@@ -315,6 +313,20 @@ def get_location_key(location):
     return f"weather_{latitude}_{longitude}"
 
 
+def save_weather_cache(key, weather_data):
+    cache.set(
+        key,
+        weather_data,
+        CACHE_TIMEOUT,
+    )
+
+    cache.set(
+        f"{key}_stale",
+        weather_data,
+        STALE_CACHE_TIMEOUT,
+    )
+
+
 def fetch_weather_batch(location_items):
     params = {
         "latitude": ",".join(
@@ -356,20 +368,6 @@ def fetch_weather_batch(location_items):
         results[key] = weather_data
 
     return results
-
-
-def save_weather_cache(key, weather_data):
-    cache.set(
-        key,
-        weather_data,
-        CACHE_TIMEOUT,
-    )
-
-    cache.set(
-        f"{key}_stale",
-        weather_data,
-        STALE_CACHE_TIMEOUT,
-    )
 
 
 def fetch_nws_fallback(item):
@@ -426,31 +424,40 @@ def get_weather_forecasts(locations):
             KeyError,
             IndexError,
         ):
+            fallback_items = []
+
             with ThreadPoolExecutor(
                 max_workers=NWS_MAX_WORKERS
             ) as executor:
-                fallback_results = executor.map(
-                    fetch_nws_fallback,
-                    batch,
+                futures = {
+                    executor.submit(
+                        fetch_nws_fallback,
+                        item,
+                    ): item
+                    for item in batch
+                }
+
+                for future in as_completed(futures):
+                    key, location = futures[future]
+
+                    try:
+                        result_key, weather_data = future.result()
+                        results[result_key] = weather_data
+
+                    except Exception:
+                        stale_data = cache.get(
+                            f"{key}_stale"
+                        )
+
+                        if stale_data:
+                            results[key] = stale_data
+                        else:
+                            fallback_items.append(key)
+
+            if fallback_items:
+                raise requests.exceptions.RequestException(
+                    "Weather forecast is temporarily unavailable for some checkpoints."
                 )
-
-                for key, weather_data in fallback_results:
-                    results[key] = weather_data
-
-            continue
-
-    for key, location in location_items:
-        if key in results:
-            continue
-
-        stale_data = cache.get(f"{key}_stale")
-
-        if stale_data:
-            results[key] = stale_data
-        else:
-            raise requests.exceptions.RequestException(
-                "Weather forecast is temporarily unavailable."
-            )
 
     return [
         results[get_location_key(location)]
