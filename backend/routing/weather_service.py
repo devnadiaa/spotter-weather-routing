@@ -1,4 +1,3 @@
-
 import requests
 import time
 import threading
@@ -7,8 +6,9 @@ from django.core.cache import cache
 
 
 BASE_URL = "https://api.open-meteo.com/v1/forecast"
-CACHE_TIMEOUT = 1800
-MAX_RETRIES = 1
+CACHE_TIMEOUT = 21600
+STALE_CACHE_TIMEOUT = 86400
+MAX_RETRIES = 2
 REQUEST_LOCK = threading.Lock()
 
 
@@ -25,7 +25,14 @@ def make_weather_request(params):
                 if attempt == MAX_RETRIES:
                     response.raise_for_status()
 
-                time.sleep(2)
+                retry_after = response.headers.get("Retry-After")
+
+                try:
+                    wait_time = float(retry_after)
+                except (TypeError, ValueError):
+                    wait_time = 2 ** (attempt + 1)
+
+                time.sleep(min(wait_time, 5))
                 continue
 
             response.raise_for_status()
@@ -73,6 +80,7 @@ def get_weather_forecasts(locations):
         longitude = round(float(location["longitude"]), 3)
 
         key = f"weather_{latitude}_{longitude}"
+        stale_key = f"{key}_stale"
 
         cached_data = cache.get(key)
 
@@ -102,32 +110,48 @@ def get_weather_forecasts(locations):
                 "precipitation,"
                 "snowfall"
             ),
-            "forecast_days": 7,
+            "forecast_days": 3,
             "wind_speed_unit": "mph",
             "precipitation_unit": "inch",
             "timezone": "auto",
         }
 
-        data = make_weather_request(params)
+        try:
+            data = make_weather_request(params)
 
-        if isinstance(data, dict):
-            data = [data]
+            if isinstance(data, dict):
+                data = [data]
 
-        if len(data) != len(location_items):
-            raise ValueError(
-                "Weather forecast data is incomplete."
-            )
+            if len(data) != len(location_items):
+                raise ValueError(
+                    "Weather forecast data is incomplete."
+                )
 
-        for (key, _), weather_item in zip(location_items, data):
-            weather_data = parse_weather_data(weather_item)
+            for (key, _), weather_item in zip(location_items, data):
+                weather_data = parse_weather_data(weather_item)
 
-            cache.set(
-                key,
-                weather_data,
-                CACHE_TIMEOUT
-            )
+                cache.set(
+                    key,
+                    weather_data,
+                    CACHE_TIMEOUT
+                )
 
-            results[key] = weather_data
+                cache.set(
+                    f"{key}_stale",
+                    weather_data,
+                    STALE_CACHE_TIMEOUT
+                )
+
+                results[key] = weather_data
+
+        except (requests.exceptions.RequestException, ValueError):
+            for key, _ in location_items:
+                stale_data = cache.get(f"{key}_stale")
+
+                if stale_data:
+                    results[key] = stale_data
+                else:
+                    raise
 
     return [
         results[
