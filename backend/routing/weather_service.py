@@ -1,4 +1,5 @@
 import re
+import time
 import requests
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -16,9 +17,12 @@ STALE_CACHE_TIMEOUT = 86400
 NWS_CACHE_TIMEOUT = 3600
 NWS_POINTS_CACHE_TIMEOUT = 604800
 
-MAX_RETRIES = 1
+MAX_RETRIES = 3
+RETRY_DELAY = 2
+REQUEST_TIMEOUT = 20
+
 BATCH_SIZE = 50
-NWS_MAX_WORKERS = 12
+NWS_MAX_WORKERS = 6
 
 NWS_HEADERS = {
     "User-Agent": "SpotterRoute/1.0",
@@ -28,18 +32,59 @@ NWS_HEADERS = {
 
 def make_weather_request(params):
     for attempt in range(MAX_RETRIES + 1):
-        response = requests.get(
-            BASE_URL,
-            params=params,
-            timeout=8,
-        )
+        response = None
 
-        if response.status_code == 429 and attempt < MAX_RETRIES:
-            response.close()
-            continue
+        try:
+            response = requests.get(
+                BASE_URL,
+                params=params,
+                timeout=REQUEST_TIMEOUT,
+            )
 
-        response.raise_for_status()
-        return response.json()
+            if response.status_code == 429:
+                retry_after = response.headers.get("Retry-After")
+
+                try:
+                    wait_time = float(retry_after)
+                except (TypeError, ValueError):
+                    wait_time = RETRY_DELAY * (2 ** attempt)
+
+                if attempt < MAX_RETRIES:
+                    response.close()
+                    time.sleep(min(wait_time, 30))
+                    continue
+
+                response.raise_for_status()
+
+            if response.status_code >= 500:
+                if attempt < MAX_RETRIES:
+                    response.close()
+                    time.sleep(RETRY_DELAY * (2 ** attempt))
+                    continue
+
+            response.raise_for_status()
+
+            return response.json()
+
+        except requests.exceptions.RequestException as error:
+            if response is not None:
+                response.close()
+
+            if attempt >= MAX_RETRIES:
+                raise
+
+            if (
+                error.response is not None
+                and error.response.status_code < 500
+                and error.response.status_code != 429
+            ):
+                raise
+
+            time.sleep(RETRY_DELAY * (2 ** attempt))
+
+        finally:
+            if response is not None:
+                response.close()
 
     raise requests.exceptions.RequestException(
         "Weather forecast is temporarily unavailable."
@@ -145,6 +190,13 @@ def parse_nws_wind(wind_speed):
         return 0
 
     return max(float(number) for number in numbers)
+
+
+def is_nws_supported(latitude, longitude):
+    return (
+        24 <= latitude <= 50
+        and -125 <= longitude <= -66
+    )
 
 
 def fetch_nws_weather(latitude, longitude):
@@ -451,37 +503,49 @@ def get_weather_forecasts(locations):
             KeyError,
             IndexError,
         ):
-            fallback_items = []
+            nws_items = []
+            unresolved_items = []
 
-            with ThreadPoolExecutor(
-                max_workers=NWS_MAX_WORKERS
-            ) as executor:
-                futures = {
-                    executor.submit(
-                        fetch_nws_fallback,
-                        item,
-                    ): item
-                    for item in batch
-                }
+            for key, location in batch:
+                stale_data = cache.get(
+                    f"{key}_stale"
+                )
 
-                for future in as_completed(futures):
-                    key, location = futures[future]
+                if stale_data:
+                    results[key] = stale_data
+                    continue
 
-                    try:
-                        result_key, weather_data = future.result()
-                        results[result_key] = weather_data
+                if is_nws_supported(
+                    location["latitude"],
+                    location["longitude"],
+                ):
+                    nws_items.append((key, location))
+                else:
+                    unresolved_items.append(key)
 
-                    except Exception:
-                        stale_data = cache.get(
-                            f"{key}_stale"
-                        )
+            if nws_items:
+                with ThreadPoolExecutor(
+                    max_workers=NWS_MAX_WORKERS
+                ) as executor:
+                    futures = {
+                        executor.submit(
+                            fetch_nws_fallback,
+                            item,
+                        ): item[0]
+                        for item in nws_items
+                    }
 
-                        if stale_data:
-                            results[key] = stale_data
-                        else:
-                            fallback_items.append(key)
+                    for future in as_completed(futures):
+                        try:
+                            result_key, weather_data = future.result()
+                            results[result_key] = weather_data
 
-            if fallback_items:
+                        except Exception:
+                            unresolved_items.append(
+                                futures[future]
+                            )
+
+            if unresolved_items:
                 raise requests.exceptions.RequestException(
                     "Weather forecast is temporarily unavailable for some checkpoints."
                 )
