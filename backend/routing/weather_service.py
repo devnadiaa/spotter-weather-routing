@@ -1,16 +1,25 @@
+import re
 import requests
 import time
 import threading
+
+from datetime import datetime, timedelta, timezone
 
 from django.core.cache import cache
 
 
 BASE_URL = "https://api.open-meteo.com/v1/forecast"
+NWS_POINTS_URL = "https://api.weather.gov/points"
 CACHE_TIMEOUT = 21600
 STALE_CACHE_TIMEOUT = 86400
 MAX_RETRIES = 2
 BATCH_SIZE = 5
 REQUEST_LOCK = threading.Lock()
+
+NWS_HEADERS = {
+    "User-Agent": "SpotterRoute/1.0",
+    "Accept": "application/geo+json",
+}
 
 
 def make_weather_request(params):
@@ -69,6 +78,190 @@ def parse_weather_data(data):
         "longitude": data["longitude"],
         "timezone": data.get("timezone"),
         "forecast": forecast,
+        "source": "Open-Meteo",
+    }
+
+
+def parse_valid_time(valid_time):
+    start_string, duration_string = valid_time.split("/")
+
+    start_time = datetime.fromisoformat(
+        start_string.replace("Z", "+00:00")
+    )
+
+    duration_match = re.search(
+        r"PT(?:(\d+)H)?(?:(\d+)M)?",
+        duration_string,
+    )
+
+    if not duration_match:
+        return None, None
+
+    hours = int(duration_match.group(1) or 0)
+    minutes = int(duration_match.group(2) or 0)
+
+    end_time = start_time + timedelta(
+        hours=hours,
+        minutes=minutes,
+    )
+
+    return start_time, end_time
+
+
+def get_interval_amount(values, target_time):
+    if not values:
+        return 0
+
+    for item in values:
+        if item.get("value") is None:
+            continue
+
+        start_time, end_time = parse_valid_time(
+            item["validTime"]
+        )
+
+        if start_time is None:
+            continue
+
+        if start_time <= target_time < end_time:
+            duration_hours = (
+                end_time - start_time
+            ).total_seconds() / 3600
+
+            if duration_hours <= 0:
+                continue
+
+            amount_mm = float(item["value"])
+
+            hourly_mm = amount_mm / duration_hours
+
+            return hourly_mm / 25.4
+
+    return 0
+
+
+def parse_nws_wind(wind_speed):
+    if not wind_speed:
+        return 0
+
+    numbers = re.findall(
+        r"\d+(?:\.\d+)?",
+        wind_speed,
+    )
+
+    if not numbers:
+        return 0
+
+    return max(float(number) for number in numbers)
+
+
+def fetch_nws_weather(latitude, longitude):
+    points_response = requests.get(
+        f"{NWS_POINTS_URL}/{latitude},{longitude}",
+        headers=NWS_HEADERS,
+        timeout=15,
+    )
+
+    points_response.raise_for_status()
+
+    properties = points_response.json()["properties"]
+
+    hourly_url = properties.get("forecastHourly")
+    grid_url = properties.get("forecastGridData")
+
+    if not hourly_url or not grid_url:
+        raise ValueError(
+            "NWS forecast is unavailable for this location."
+        )
+
+    hourly_response = requests.get(
+        hourly_url,
+        headers=NWS_HEADERS,
+        timeout=20,
+    )
+
+    hourly_response.raise_for_status()
+
+    grid_response = requests.get(
+        grid_url,
+        headers=NWS_HEADERS,
+        timeout=20,
+    )
+
+    grid_response.raise_for_status()
+
+    hourly_periods = (
+        hourly_response.json()
+        .get("properties", {})
+        .get("periods", [])
+    )
+
+    grid_properties = grid_response.json().get(
+        "properties",
+        {},
+    )
+
+    precipitation_values = (
+        grid_properties.get(
+            "quantitativePrecipitation", {}
+        ).get("values", [])
+    )
+
+    snowfall_values = (
+        grid_properties.get(
+            "snowfallAmount", {}
+        ).get("values", [])
+    )
+
+    forecast = []
+
+    for period in hourly_periods[:72]:
+        start_time = datetime.fromisoformat(
+            period["startTime"]
+        )
+
+        target_time = start_time.astimezone(timezone.utc)
+
+        temperature_f = period.get("temperature", 0)
+
+        temperature_c = round(
+            (temperature_f - 32) * 5 / 9,
+            2,
+        )
+
+        rainfall = get_interval_amount(
+            precipitation_values,
+            target_time,
+        )
+
+        snowfall = get_interval_amount(
+            snowfall_values,
+            target_time,
+        )
+
+        forecast.append({
+            "time": target_time.strftime(
+                "%Y-%m-%dT%H:00"
+            ),
+            "temperature": temperature_c,
+            "wind_speed": parse_nws_wind(
+                period.get("windSpeed")
+            ),
+            "rainfall": round(rainfall, 3),
+            "snowfall": round(snowfall, 3),
+        })
+
+    if not forecast:
+        raise ValueError(
+            "NWS hourly forecast data is unavailable."
+        )
+
+    return {
+        "latitude": latitude,
+        "longitude": longitude,
+        "timezone": "UTC",
+        "forecast": forecast,
+        "source": "NWS",
     }
 
 
@@ -116,21 +309,30 @@ def fetch_weather_batch(location_items):
     for (key, _), weather_item in zip(location_items, data):
         weather_data = parse_weather_data(weather_item)
 
-        cache.set(
-            key,
-            weather_data,
-            CACHE_TIMEOUT
-        )
-
+        cache.set(key, weather_data, CACHE_TIMEOUT)
         cache.set(
             f"{key}_stale",
             weather_data,
-            STALE_CACHE_TIMEOUT
+            STALE_CACHE_TIMEOUT,
         )
 
         results[key] = weather_data
 
     return results
+
+
+def save_weather_cache(key, weather_data):
+    cache.set(
+        key,
+        weather_data,
+        CACHE_TIMEOUT,
+    )
+
+    cache.set(
+        f"{key}_stale",
+        weather_data,
+        STALE_CACHE_TIMEOUT,
+    )
 
 
 def get_weather_forecasts(locations):
@@ -174,13 +376,30 @@ def get_weather_forecasts(locations):
             KeyError,
             IndexError,
         ):
-            for key, _ in batch:
-                stale_data = cache.get(f"{key}_stale")
+            for key, location in batch:
+                try:
+                    weather_data = fetch_nws_weather(
+                        location["latitude"],
+                        location["longitude"],
+                    )
 
-                if stale_data:
-                    results[key] = stale_data
-                else:
-                    raise
+                    save_weather_cache(key, weather_data)
+                    results[key] = weather_data
+
+                except (
+                    requests.exceptions.RequestException,
+                    ValueError,
+                    KeyError,
+                    IndexError,
+                ):
+                    stale_data = cache.get(
+                        f"{key}_stale"
+                    )
+
+                    if stale_data:
+                        results[key] = stale_data
+                    else:
+                        raise
 
     return [
         results[get_location_key(location)]
@@ -205,10 +424,12 @@ def get_weather_at_eta(weather_data, eta):
     target_time = eta.replace(
         minute=0,
         second=0,
-        microsecond=0
+        microsecond=0,
     )
 
-    target_string = target_time.strftime("%Y-%m-%dT%H:00")
+    target_string = target_time.strftime(
+        "%Y-%m-%dT%H:00"
+    )
 
     for item in forecast:
         if item["time"] == target_string:
@@ -229,11 +450,13 @@ def get_weather_at_forecast_hour(weather_data, forecast_hour):
     forecast = weather_data["forecast"]
 
     if not forecast:
-        raise ValueError("Weather forecast data is unavailable.")
+        raise ValueError(
+            "Weather forecast data is unavailable."
+        )
 
     target_index = max(
         0,
-        min(int(forecast_hour), 48)
+        min(int(forecast_hour), 48),
     )
 
     target_time = forecast[0]["time"]
@@ -245,12 +468,12 @@ def get_weather_at_forecast_hour(weather_data, forecast_hour):
             for index, item in enumerate(forecast)
             if item["time"] >= target_string
         ),
-        0
+        0,
     )
 
     selected_index = min(
         start_index + target_index,
-        len(forecast) - 1
+        len(forecast) - 1,
     )
 
     return forecast[selected_index]
