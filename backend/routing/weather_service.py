@@ -1,4 +1,6 @@
+import logging
 import re
+import os
 import time
 import requests
 
@@ -9,20 +11,26 @@ from zoneinfo import ZoneInfo
 from django.core.cache import cache
 
 
+logger = logging.getLogger(__name__)
+
 BASE_URL = "https://api.open-meteo.com/v1/forecast"
 NWS_POINTS_URL = "https://api.weather.gov/points"
+WEATHERAPI_URL = "https://api.weatherapi.com/v1/forecast.json"
+
+WEATHERAPI_KEY = os.environ.get("WEATHERAPI_KEY", "")
 
 CACHE_TIMEOUT = 21600
 STALE_CACHE_TIMEOUT = 86400
 NWS_CACHE_TIMEOUT = 3600
 NWS_POINTS_CACHE_TIMEOUT = 604800
 
-MAX_RETRIES = 3
+MAX_RETRIES = 1
 RETRY_DELAY = 2
 REQUEST_TIMEOUT = 20
 
 BATCH_SIZE = 50
 NWS_MAX_WORKERS = 6
+WEATHERAPI_MAX_WORKERS = 4
 
 NWS_HEADERS = {
     "User-Agent": "SpotterRoute/1.0",
@@ -42,24 +50,12 @@ def make_weather_request(params):
             )
 
             if response.status_code == 429:
-                retry_after = response.headers.get("Retry-After")
-
-                try:
-                    wait_time = float(retry_after)
-                except (TypeError, ValueError):
-                    wait_time = RETRY_DELAY * (2 ** attempt)
-
-                if attempt < MAX_RETRIES:
-                    response.close()
-                    time.sleep(min(wait_time, 30))
-                    continue
-
                 response.raise_for_status()
 
             if response.status_code >= 500:
                 if attempt < MAX_RETRIES:
                     response.close()
-                    time.sleep(RETRY_DELAY * (2 ** attempt))
+                    time.sleep(RETRY_DELAY)
                     continue
 
             response.raise_for_status()
@@ -76,11 +72,10 @@ def make_weather_request(params):
             if (
                 error.response is not None
                 and error.response.status_code < 500
-                and error.response.status_code != 429
             ):
                 raise
 
-            time.sleep(RETRY_DELAY * (2 ** attempt))
+            time.sleep(RETRY_DELAY)
 
         finally:
             if response is not None:
@@ -96,7 +91,9 @@ def parse_weather_data(data):
     times = hourly.get("time", [])
 
     if not times:
-        raise ValueError("Weather forecast data is unavailable.")
+        raise ValueError(
+            "Weather forecast data is unavailable."
+        )
 
     forecast = []
 
@@ -196,6 +193,27 @@ def is_nws_supported(latitude, longitude):
     return (
         24 <= latitude <= 50
         and -125 <= longitude <= -66
+    )
+
+
+def get_location_key(location):
+    latitude = round(float(location["latitude"]), 3)
+    longitude = round(float(location["longitude"]), 3)
+
+    return f"weather_v2_{latitude}_{longitude}"
+
+
+def save_weather_cache(key, weather_data):
+    cache.set(
+        key,
+        weather_data,
+        CACHE_TIMEOUT,
+    )
+
+    cache.set(
+        f"{key}_stale",
+        weather_data,
+        STALE_CACHE_TIMEOUT,
     )
 
 
@@ -385,25 +403,96 @@ def fetch_nws_weather(latitude, longitude):
     }
 
 
-def get_location_key(location):
-    latitude = round(float(location["latitude"]), 3)
-    longitude = round(float(location["longitude"]), 3)
+def fetch_weatherapi_weather(latitude, longitude):
+    if not WEATHERAPI_KEY:
+        raise ValueError(
+            "WEATHERAPI_KEY is not configured."
+        )
 
-    return f"weather_v2_{latitude}_{longitude}"
+    cache_key = (
+        f"weatherapi_fallback_"
+        f"{round(latitude, 3)}_"
+        f"{round(longitude, 3)}"
+    )
 
+    cached_data = cache.get(cache_key)
 
-def save_weather_cache(key, weather_data):
+    if cached_data:
+        return cached_data
+
+    response = requests.get(
+        WEATHERAPI_URL,
+        params={
+            "key": WEATHERAPI_KEY,
+            "q": f"{latitude},{longitude}",
+            "days": 3,
+            "aqi": "no",
+            "alerts": "no",
+        },
+        timeout=15,
+    )
+
+    response.raise_for_status()
+
+    data = response.json()
+
+    location_data = data.get("location", {})
+    forecast_days = (
+        data.get("forecast", {})
+        .get("forecastday", [])
+    )
+
+    if not forecast_days:
+        raise ValueError(
+            "WeatherAPI forecast data is unavailable."
+        )
+
+    forecast = []
+
+    for forecast_day in forecast_days:
+        for hour in forecast_day.get("hour", []):
+            forecast_time = hour.get("time")
+
+            if not forecast_time:
+                continue
+
+            forecast.append({
+                "time": forecast_time.replace(" ", "T"),
+                "temperature": hour.get("temp_c", 0),
+                "wind_speed": round(
+                    hour.get("wind_kph", 0) / 1.609344,
+                    3,
+                ),
+                "rainfall": round(
+                    hour.get("precip_mm", 0) / 25.4,
+                    3,
+                ),
+                "snowfall": round(
+                    hour.get("snow_cm", 0) / 2.54,
+                    3,
+                ),
+            })
+
+    if not forecast:
+        raise ValueError(
+            "WeatherAPI hourly forecast is unavailable."
+        )
+
+    weather_data = {
+        "latitude": location_data.get("lat", latitude),
+        "longitude": location_data.get("lon", longitude),
+        "timezone": location_data.get("tz_id") or "UTC",
+        "forecast": forecast,
+        "source": "WeatherAPI",
+    }
+
     cache.set(
-        key,
+        cache_key,
         weather_data,
         CACHE_TIMEOUT,
     )
 
-    cache.set(
-        f"{key}_stale",
-        weather_data,
-        STALE_CACHE_TIMEOUT,
-    )
+    return weather_data
 
 
 def fetch_weather_batch(location_items):
@@ -449,12 +538,42 @@ def fetch_weather_batch(location_items):
     return results
 
 
-def fetch_nws_fallback(item):
+def fetch_weather_fallback(item):
     key, location = item
 
-    weather_data = fetch_nws_weather(
-        location["latitude"],
-        location["longitude"],
+    stale_data = cache.get(f"{key}_stale")
+
+    if stale_data:
+        logger.info(
+            "Using stale weather cache for %s",
+            key,
+        )
+        return key, stale_data
+
+    latitude = location["latitude"]
+    longitude = location["longitude"]
+
+    if is_nws_supported(latitude, longitude):
+        try:
+            weather_data = fetch_nws_weather(
+                latitude,
+                longitude,
+            )
+
+            save_weather_cache(key, weather_data)
+
+            return key, weather_data
+
+        except Exception as error:
+            logger.warning(
+                "NWS fallback failed for %s: %s",
+                key,
+                error,
+            )
+
+    weather_data = fetch_weatherapi_weather(
+        latitude,
+        longitude,
     )
 
     save_weather_cache(key, weather_data)
@@ -502,52 +621,45 @@ def get_weather_forecasts(locations):
             ValueError,
             KeyError,
             IndexError,
-        ):
-            nws_items = []
-            unresolved_items = []
+        ) as error:
+            logger.warning(
+                "Open-Meteo batch failed: %s",
+                error,
+            )
 
-            for key, location in batch:
-                stale_data = cache.get(
-                    f"{key}_stale"
-                )
+            failed_items = []
 
-                if stale_data:
-                    results[key] = stale_data
-                    continue
+            with ThreadPoolExecutor(
+                max_workers=WEATHERAPI_MAX_WORKERS
+            ) as executor:
+                futures = {
+                    executor.submit(
+                        fetch_weather_fallback,
+                        item,
+                    ): item[0]
+                    for item in batch
+                }
 
-                if is_nws_supported(
-                    location["latitude"],
-                    location["longitude"],
-                ):
-                    nws_items.append((key, location))
-                else:
-                    unresolved_items.append(key)
+                for future in as_completed(futures):
+                    try:
+                        result_key, weather_data = future.result()
+                        results[result_key] = weather_data
 
-            if nws_items:
-                with ThreadPoolExecutor(
-                    max_workers=NWS_MAX_WORKERS
-                ) as executor:
-                    futures = {
-                        executor.submit(
-                            fetch_nws_fallback,
-                            item,
-                        ): item[0]
-                        for item in nws_items
-                    }
+                    except Exception as fallback_error:
+                        failed_key = futures[future]
 
-                    for future in as_completed(futures):
-                        try:
-                            result_key, weather_data = future.result()
-                            results[result_key] = weather_data
+                        logger.error(
+                            "All weather sources failed for %s: %s",
+                            failed_key,
+                            fallback_error,
+                        )
 
-                        except Exception:
-                            unresolved_items.append(
-                                futures[future]
-                            )
+                        failed_items.append(failed_key)
 
-            if unresolved_items:
+            if failed_items:
                 raise requests.exceptions.RequestException(
-                    "Weather forecast is temporarily unavailable for some checkpoints."
+                    "Weather forecast is temporarily unavailable "
+                    "for some checkpoints."
                 )
 
     return [
