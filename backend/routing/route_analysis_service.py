@@ -304,3 +304,97 @@ def calculate_route_score(checkpoints):
         "high_miles": round(high_miles, 2),
         "average_risk": round(average_risk, 2),
     }
+
+
+def analyze_multiple_routes_weather(
+    routes,
+    load_weight,
+    interval_miles,
+    departure_time=None
+):
+    departure_datetime = get_departure_datetime(
+        departure_time
+    )
+
+    route_checkpoints = []
+    all_weather_locations = []
+
+    for route in routes:
+        checkpoints = generate_checkpoints(
+            route["points"],
+            interval_miles
+        )
+
+        if not checkpoints:
+            raise ValueError(
+                "Unable to generate route checkpoints."
+            )
+
+        route_checkpoints.append(checkpoints)
+
+        for checkpoint in checkpoints:
+            all_weather_locations.append({
+                "latitude": checkpoint["latitude"],
+                "longitude": checkpoint["longitude"],
+            })
+
+    all_weather_forecasts = get_weather_forecasts(
+        all_weather_locations
+    )
+
+    analyzed_routes = []
+    forecast_index = 0
+
+    for route, checkpoints in zip(
+        routes,
+        route_checkpoints
+    ):
+        results = []
+
+        total_distance = route["distance_meters"]
+        total_travel_seconds = route["travel_time_seconds"]
+
+        for checkpoint in checkpoints:
+            weather_data = all_weather_forecasts[
+                forecast_index
+            ]
+            forecast_index += 1
+
+            distance_meters = (
+                checkpoint["distance_miles"] * MILES_TO_METERS
+            )
+
+            progress = min(
+                distance_meters / total_distance,
+                1
+            ) if total_distance else 0
+
+            eta = departure_datetime + timedelta(
+                seconds=total_travel_seconds * progress
+            )
+
+            weather = get_weather_at_eta(
+                weather_data,
+                eta
+            )
+
+            risk = calculate_weather_risk(
+                {
+                    "wind_speed": weather["wind_speed"],
+                    "rainfall": weather["rainfall"],
+                    "snowfall": weather["snowfall"],
+                },
+                load_weight
+            )
+
+            results.append({
+                **checkpoint,
+                "eta": eta.isoformat(),
+                "weather": weather,
+                "overall_risk": risk["overall_risk"],
+                "risk_details": risk["risk_details"],
+            })
+
+        analyzed_routes.append(results)
+
+    return analyzed_routes

@@ -9,9 +9,9 @@ from requests.exceptions import RequestException
 
 from .risk_engine import calculate_weather_risk
 from .tomtom_service import get_truck_routes
-from .weather_service import get_weather_forecast
+from .weather_service import get_weather_forecasts
 from .route_analysis_service import (
-    analyze_route_weather,
+    analyze_multiple_routes_weather,
     calculate_route_score,
 )
 
@@ -119,16 +119,19 @@ def calculate_routes(request):
             departure_time=departure_time or None
         )
 
+        analyzed_checkpoints = analyze_multiple_routes_weather(
+            routes=result["routes"],
+            load_weight=load_weight,
+            interval_miles=checkpoint_interval,
+            departure_time=departure_time
+        )
+
         analyzed_routes = []
 
-        for route in result["routes"]:
-            checkpoints = analyze_route_weather(
-                route,
-                load_weight,
-                checkpoint_interval,
-                departure_time
-            )
-
+        for route, checkpoints in zip(
+            result["routes"],
+            analyzed_checkpoints
+        ):
             score = calculate_route_score(checkpoints)
 
             analyzed_routes.append({
@@ -229,7 +232,7 @@ def weather_forecast(request):
                 tzinfo=DHAKA_TIMEZONE
             )
 
-        forecast_results = []
+        weather_locations = []
 
         for checkpoint in checkpoints:
             latitude = float(checkpoint["latitude"])
@@ -241,10 +244,23 @@ def weather_forecast(request):
             if not -180 <= longitude <= 180:
                 raise ValueError("Invalid checkpoint longitude.")
 
-            weather_data = get_weather_forecast(
-                latitude,
-                longitude
-            )
+            weather_locations.append({
+                "latitude": latitude,
+                "longitude": longitude,
+            })
+
+        weather_forecasts = get_weather_forecasts(
+            weather_locations
+        )
+
+        forecast_results = []
+
+        for checkpoint, weather_data in zip(
+            checkpoints,
+            weather_forecasts
+        ):
+            latitude = float(checkpoint["latitude"])
+            longitude = float(checkpoint["longitude"])
 
             checkpoint_timezone = ZoneInfo(
                 weather_data["timezone"] or "UTC"
