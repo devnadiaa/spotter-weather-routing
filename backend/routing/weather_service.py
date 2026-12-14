@@ -1,3 +1,4 @@
+
 import requests
 import time
 import threading
@@ -7,7 +8,7 @@ from django.core.cache import cache
 
 BASE_URL = "https://api.open-meteo.com/v1/forecast"
 CACHE_TIMEOUT = 1800
-MAX_RETRIES = 5
+MAX_RETRIES = 1
 REQUEST_LOCK = threading.Lock()
 
 
@@ -17,28 +18,21 @@ def make_weather_request(params):
             response = requests.get(
                 BASE_URL,
                 params=params,
-                timeout=60,
+                timeout=10,
             )
 
             if response.status_code == 429:
                 if attempt == MAX_RETRIES:
                     response.raise_for_status()
 
-                retry_after = response.headers.get("Retry-After")
-
-                try:
-                    wait_time = float(retry_after)
-                except (TypeError, ValueError):
-                    wait_time = min(5 * (2 ** attempt), 30)
-
-                time.sleep(min(wait_time, 60))
+                time.sleep(2)
                 continue
 
             response.raise_for_status()
             return response.json()
 
     raise requests.exceptions.RequestException(
-        "Unable to retrieve weather forecast after multiple attempts."
+        "Weather forecast is temporarily unavailable."
     )
 
 
