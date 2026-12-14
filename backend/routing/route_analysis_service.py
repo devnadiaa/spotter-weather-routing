@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from math import radians, sin, cos, sqrt, atan2
 
@@ -7,7 +7,6 @@ from .risk_engine import calculate_weather_risk
 
 
 MILES_TO_METERS = 1609.344
-DHAKA_TIMEZONE = ZoneInfo("Asia/Dhaka")
 
 RISK_VALUES = {
     "Low": 1,
@@ -131,9 +130,17 @@ def generate_checkpoints(route_points, interval_miles):
     return checkpoints
 
 
-def get_departure_datetime(departure_time=None):
+def get_departure_datetime(
+    departure_time=None,
+    origin_timezone="UTC"
+):
+    try:
+        local_timezone = ZoneInfo(origin_timezone)
+    except Exception:
+        local_timezone = timezone.utc
+
     if not departure_time:
-        return datetime.now(DHAKA_TIMEZONE)
+        return datetime.now(local_timezone)
 
     try:
         parsed_time = datetime.fromisoformat(
@@ -142,7 +149,7 @@ def get_departure_datetime(departure_time=None):
 
         if parsed_time.tzinfo is None:
             parsed_time = parsed_time.replace(
-                tzinfo=DHAKA_TIMEZONE
+                tzinfo=local_timezone
             )
 
         return parsed_time
@@ -151,6 +158,24 @@ def get_departure_datetime(departure_time=None):
         raise ValueError(
             "Invalid departure date and time. Please select a valid date and time."
         )
+
+
+def calculate_checkpoint_eta(departure_datetime, travel_seconds):
+    return (
+        departure_datetime.astimezone(timezone.utc)
+        + timedelta(seconds=travel_seconds)
+    )
+
+
+def get_checkpoint_local_eta(eta, weather_data):
+    timezone_name = weather_data.get("timezone") or "UTC"
+
+    try:
+        local_timezone = ZoneInfo(timezone_name)
+    except Exception:
+        local_timezone = timezone.utc
+
+    return eta.astimezone(local_timezone)
 
 
 def analyze_route_weather(
@@ -167,10 +192,6 @@ def analyze_route_weather(
     if not checkpoints:
         raise ValueError("Unable to generate route checkpoints.")
 
-    departure_datetime = get_departure_datetime(
-        departure_time
-    )
-
     total_distance = route["distance_meters"]
     total_travel_seconds = route["travel_time_seconds"]
 
@@ -184,6 +205,15 @@ def analyze_route_weather(
 
     weather_forecasts = get_weather_forecasts(
         weather_locations
+    )
+
+    origin_timezone = weather_forecasts[0].get(
+        "timezone"
+    ) or "UTC"
+
+    departure_datetime = get_departure_datetime(
+        departure_time,
+        origin_timezone
     )
 
     results = []
@@ -201,13 +231,19 @@ def analyze_route_weather(
             1
         ) if total_distance else 0
 
-        eta = departure_datetime + timedelta(
-            seconds=total_travel_seconds * progress
+        eta = calculate_checkpoint_eta(
+            departure_datetime,
+            total_travel_seconds * progress
         )
 
         weather = get_weather_at_eta(
             weather_data,
             eta
+        )
+
+        local_eta = get_checkpoint_local_eta(
+            eta,
+            weather_data
         )
 
         risk = calculate_weather_risk(
@@ -221,7 +257,7 @@ def analyze_route_weather(
 
         results.append({
             **checkpoint,
-            "eta": eta.isoformat(),
+            "eta": local_eta.isoformat(),
             "weather": weather,
             "overall_risk": risk["overall_risk"],
             "risk_details": risk["risk_details"],
@@ -312,10 +348,6 @@ def analyze_multiple_routes_weather(
     interval_miles,
     departure_time=None
 ):
-    departure_datetime = get_departure_datetime(
-        departure_time
-    )
-
     route_checkpoints = []
     all_weather_locations = []
 
@@ -342,6 +374,20 @@ def analyze_multiple_routes_weather(
         all_weather_locations
     )
 
+    if not all_weather_forecasts:
+        raise ValueError(
+            "Weather forecast data is unavailable."
+        )
+
+    origin_timezone = all_weather_forecasts[0].get(
+        "timezone"
+    ) or "UTC"
+
+    departure_datetime = get_departure_datetime(
+        departure_time,
+        origin_timezone
+    )
+
     analyzed_routes = []
     forecast_index = 0
 
@@ -358,6 +404,7 @@ def analyze_multiple_routes_weather(
             weather_data = all_weather_forecasts[
                 forecast_index
             ]
+
             forecast_index += 1
 
             distance_meters = (
@@ -369,13 +416,19 @@ def analyze_multiple_routes_weather(
                 1
             ) if total_distance else 0
 
-            eta = departure_datetime + timedelta(
-                seconds=total_travel_seconds * progress
+            eta = calculate_checkpoint_eta(
+                departure_datetime,
+                total_travel_seconds * progress
             )
 
             weather = get_weather_at_eta(
                 weather_data,
                 eta
+            )
+
+            local_eta = get_checkpoint_local_eta(
+                eta,
+                weather_data
             )
 
             risk = calculate_weather_risk(
@@ -389,7 +442,7 @@ def analyze_multiple_routes_weather(
 
             results.append({
                 **checkpoint,
-                "eta": eta.isoformat(),
+                "eta": local_eta.isoformat(),
                 "weather": weather,
                 "overall_risk": risk["overall_risk"],
                 "risk_details": risk["risk_details"],

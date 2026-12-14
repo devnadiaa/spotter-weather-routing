@@ -1,5 +1,7 @@
 import os
 from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 
 import requests
 from dotenv import load_dotenv
@@ -8,27 +10,76 @@ from dotenv import load_dotenv
 load_dotenv()
 
 TOMTOM_API_KEY = os.getenv("TOMTOM_API_KEY")
-
 BASE_URL = "https://api.tomtom.com"
 
+BANGLADESH_CITIES = {
+    "dhaka",
+    "chattogram",
+    "chittagong",
+    "cumilla",
+    "comilla",
+    "sylhet",
+    "rajshahi",
+    "khulna",
+    "barishal",
+    "barisal",
+    "rangpur",
+    "mymensingh",
+    "cox's bazar",
+    "cox bazar",
+}
 
-def geocode_location(location):
-    if not TOMTOM_API_KEY:
-        raise ValueError("TomTom API key is missing.")
+CITY_ALIASES = {
+    "chattogram": "Chittagong",
+    "cumilla": "Comilla",
+    "barishal": "Barisal",
+}
 
-    aliases = {
-        "chattogram": "Chittagong",
-    }
 
+def get_search_location(location):
     search_location = location.strip()
     city_name = search_location.split(",")[0].strip().lower()
 
-    if city_name in aliases:
+    if city_name in CITY_ALIASES:
         search_location = search_location.replace(
             search_location.split(",")[0].strip(),
-            aliases[city_name],
+            CITY_ALIASES[city_name],
             1
         )
+
+    return search_location
+
+
+def is_bangladesh_location(location):
+    parts = [
+        part.strip().lower()
+        for part in location.split(",")
+    ]
+
+    city_name = parts[0]
+
+    return (
+        "bangladesh" in parts
+        or city_name in BANGLADESH_CITIES
+    )
+
+
+@lru_cache(maxsize=200)
+def cached_geocode_location(location):
+    if not TOMTOM_API_KEY:
+        raise ValueError("TomTom API key is missing.")
+
+    search_location = get_search_location(location)
+
+    params = {
+        "key": TOMTOM_API_KEY,
+        "idxSet": "Geo",
+        "limit": 10,
+        "typeahead": "false",
+    }
+
+    if is_bangladesh_location(location):
+        params["countrySet"] = "BD"
 
     url = (
         f"{BASE_URL}/search/2/search/"
@@ -37,14 +88,8 @@ def geocode_location(location):
 
     response = requests.get(
         url,
-        params={
-            "key": TOMTOM_API_KEY,
-            "idxSet": "Geo",
-            "entityTypeSet": "Municipality",
-            "limit": 10,
-            "typeahead": "false",
-        },
-        timeout=20,
+        params=params,
+        timeout=15,
     )
 
     response.raise_for_status()
@@ -52,7 +97,10 @@ def geocode_location(location):
     results = response.json().get("results", [])
 
     if not results:
-        raise ValueError(f"City not found: {location}")
+        raise ValueError(
+            f"City not found: {location}. "
+            "Please check the city name and country."
+        )
 
     result = results[0]
     position = result["position"]
@@ -62,6 +110,10 @@ def geocode_location(location):
         "lon": position["lon"],
         "address": result["address"]["freeformAddress"],
     }
+
+
+def geocode_location(location):
+    return cached_geocode_location(location.strip())
 
 
 def normalize_departure_time(departure_time):
@@ -80,13 +132,25 @@ def normalize_departure_time(departure_time):
 
     except ValueError:
         raise ValueError(
-            "Invalid departure date and time. Please select a valid date and time."
+            "Invalid departure date and time. "
+            "Please select a valid date and time."
         )
 
 
 def get_truck_routes(origin, destination, departure_time=None):
-    start = geocode_location(origin)
-    end = geocode_location(destination)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        origin_future = executor.submit(
+            geocode_location,
+            origin
+        )
+
+        destination_future = executor.submit(
+            geocode_location,
+            destination
+        )
+
+        start = origin_future.result()
+        end = destination_future.result()
 
     if (
         start["lat"] == end["lat"]
@@ -134,12 +198,10 @@ def get_truck_routes(origin, destination, departure_time=None):
         )
 
     route_data = response.json()
-
     routes = []
 
     for index, route in enumerate(route_data.get("routes", [])):
         summary = route["summary"]
-
         points = []
 
         for leg in route.get("legs", []):
@@ -154,20 +216,25 @@ def get_truck_routes(origin, destination, departure_time=None):
             "route_name": f"Route {index + 1}",
             "distance_meters": summary["lengthInMeters"],
             "distance_km": round(
-                summary["lengthInMeters"] / 1000, 2
+                summary["lengthInMeters"] / 1000,
+                2
             ),
             "travel_time_seconds": summary["travelTimeInSeconds"],
             "travel_time_minutes": round(
                 summary["travelTimeInSeconds"] / 60
             ),
             "traffic_delay_seconds": summary.get(
-                "trafficDelayInSeconds", 0
+                "trafficDelayInSeconds",
+                0
             ),
             "points": points,
         })
 
     if not routes:
-        raise ValueError("TomTom could not find a truck route.")
+        raise ValueError(
+            "TomTom could not find a truck route "
+            "between these locations."
+        )
 
     return {
         "origin": start,

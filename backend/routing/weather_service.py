@@ -3,6 +3,7 @@ import requests
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from django.core.cache import cache
 
@@ -148,7 +149,7 @@ def parse_nws_wind(wind_speed):
 
 def fetch_nws_weather(latitude, longitude):
     points_key = (
-        f"nws_points_{round(latitude, 3)}_"
+        f"nws_points_v2_{round(latitude, 3)}_"
         f"{round(longitude, 3)}"
     )
 
@@ -165,9 +166,17 @@ def fetch_nws_weather(latitude, longitude):
 
         properties = response.json()["properties"]
 
+        timezone_name = properties.get("timeZone") or "UTC"
+
+        try:
+            ZoneInfo(timezone_name)
+        except Exception:
+            timezone_name = "UTC"
+
         points_data = {
             "hourly_url": properties.get("forecastHourly"),
             "grid_url": properties.get("forecastGridData"),
+            "timezone": timezone_name,
         }
 
         if not points_data["hourly_url"] or not points_data["grid_url"]:
@@ -183,6 +192,13 @@ def fetch_nws_weather(latitude, longitude):
 
     hourly_url = points_data["hourly_url"]
     grid_url = points_data["grid_url"]
+    timezone_name = points_data.get("timezone") or "UTC"
+
+    try:
+        local_timezone = ZoneInfo(timezone_name)
+    except Exception:
+        timezone_name = "UTC"
+        local_timezone = timezone.utc
 
     forecast_key = f"nws_forecast_{hourly_url}"
     grid_key = f"nws_grid_{grid_url}"
@@ -261,7 +277,18 @@ def fetch_nws_weather(latitude, longitude):
             period["startTime"]
         )
 
-        target_time = start_time.astimezone(timezone.utc)
+        if start_time.tzinfo is None:
+            start_time = start_time.replace(
+                tzinfo=timezone.utc
+            )
+
+        target_time = start_time.astimezone(
+            timezone.utc
+        )
+
+        local_time = start_time.astimezone(
+            local_timezone
+        )
 
         temperature_f = period.get("temperature", 0)
 
@@ -281,7 +308,7 @@ def fetch_nws_weather(latitude, longitude):
         )
 
         forecast.append({
-            "time": target_time.strftime(
+            "time": local_time.strftime(
                 "%Y-%m-%dT%H:00"
             ),
             "temperature": temperature_c,
@@ -300,7 +327,7 @@ def fetch_nws_weather(latitude, longitude):
     return {
         "latitude": latitude,
         "longitude": longitude,
-        "timezone": "UTC",
+        "timezone": timezone_name,
         "forecast": forecast,
         "source": "NWS",
     }
@@ -310,7 +337,7 @@ def get_location_key(location):
     latitude = round(float(location["latitude"]), 3)
     longitude = round(float(location["longitude"]), 3)
 
-    return f"weather_{latitude}_{longitude}"
+    return f"weather_v2_{latitude}_{longitude}"
 
 
 def save_weather_cache(key, weather_data):
@@ -343,7 +370,7 @@ def fetch_weather_batch(location_items):
             "precipitation,"
             "snowfall"
         ),
-        "forecast_days": 3,
+        "forecast_days": 7,
         "wind_speed_unit": "mph",
         "precipitation_unit": "inch",
         "timezone": "auto",
@@ -478,6 +505,23 @@ def get_weather_forecast(latitude, longitude):
 
 def get_weather_at_eta(weather_data, eta):
     forecast = weather_data["forecast"]
+
+    if not forecast:
+        raise ValueError(
+            "Weather forecast data is unavailable."
+        )
+
+    timezone_name = weather_data.get("timezone") or "UTC"
+
+    try:
+        local_timezone = ZoneInfo(timezone_name)
+    except Exception:
+        local_timezone = timezone.utc
+
+    if eta.tzinfo is None:
+        eta = eta.replace(tzinfo=local_timezone)
+    else:
+        eta = eta.astimezone(local_timezone)
 
     target_time = eta.replace(
         minute=0,

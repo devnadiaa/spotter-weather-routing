@@ -50,6 +50,7 @@ export interface WeatherForecastResult {
   distance_miles: number
   latitude: number
   longitude: number
+  timezone?: string
   forecast: WeatherForecastHour[]
 }
 
@@ -59,6 +60,7 @@ export interface WeatherForecastResponse {
   load_weight: number
   forecast_hours: number
   departure_time: string
+  origin_timezone?: string
   data: WeatherForecastResult[]
 }
 

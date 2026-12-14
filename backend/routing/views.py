@@ -1,6 +1,6 @@
 import logging
 from datetime import datetime
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -17,7 +17,7 @@ from .route_analysis_service import (
 
 logger = logging.getLogger(__name__)
 
-DHAKA_TIMEZONE = ZoneInfo("Asia/Dhaka")
+UTC_TIMEZONE = ZoneInfo("UTC")
 
 
 @api_view(['GET'])
@@ -227,11 +227,6 @@ def weather_forecast(request):
             departure_time.replace("Z", "+00:00")
         )
 
-        if selected_departure.tzinfo is None:
-            selected_departure = selected_departure.replace(
-                tzinfo=DHAKA_TIMEZONE
-            )
-
         weather_locations = []
 
         for checkpoint in checkpoints:
@@ -253,6 +248,28 @@ def weather_forecast(request):
             weather_locations
         )
 
+        if not weather_forecasts:
+            raise ValueError("Weather forecast data is unavailable.")
+
+        origin_timezone_name = (
+            weather_forecasts[0].get("timezone") or "UTC"
+        )
+
+        try:
+            origin_timezone = ZoneInfo(origin_timezone_name)
+        except (ZoneInfoNotFoundError, TypeError):
+            origin_timezone = UTC_TIMEZONE
+            origin_timezone_name = "UTC"
+
+        if selected_departure.tzinfo is None:
+            selected_departure = selected_departure.replace(
+                tzinfo=origin_timezone
+            )
+
+        selected_departure = selected_departure.astimezone(
+            origin_timezone
+        )
+
         forecast_results = []
 
         for checkpoint, weather_data in zip(
@@ -262,9 +279,17 @@ def weather_forecast(request):
             latitude = float(checkpoint["latitude"])
             longitude = float(checkpoint["longitude"])
 
-            checkpoint_timezone = ZoneInfo(
-                weather_data["timezone"] or "UTC"
+            checkpoint_timezone_name = (
+                weather_data.get("timezone") or "UTC"
             )
+
+            try:
+                checkpoint_timezone = ZoneInfo(
+                    checkpoint_timezone_name
+                )
+            except (ZoneInfoNotFoundError, TypeError):
+                checkpoint_timezone = UTC_TIMEZONE
+                checkpoint_timezone_name = "UTC"
 
             local_departure = selected_departure.astimezone(
                 checkpoint_timezone
@@ -315,6 +340,19 @@ def weather_forecast(request):
             checkpoint_forecast = []
 
             for forecast in hourly_forecasts:
+                forecast_datetime = datetime.fromisoformat(
+                    forecast["time"].replace("Z", "+00:00")
+                )
+
+                if forecast_datetime.tzinfo is None:
+                    forecast_datetime = forecast_datetime.replace(
+                        tzinfo=checkpoint_timezone
+                    )
+                else:
+                    forecast_datetime = forecast_datetime.astimezone(
+                        checkpoint_timezone
+                    )
+
                 weather = {
                     "wind_speed": forecast["wind_speed"],
                     "rainfall": forecast["rainfall"],
@@ -328,6 +366,7 @@ def weather_forecast(request):
 
                 checkpoint_forecast.append({
                     **forecast,
+                    "time": forecast_datetime.isoformat(),
                     "overall_risk": risk["overall_risk"],
                     "risk_details": risk["risk_details"],
                 })
@@ -341,6 +380,7 @@ def weather_forecast(request):
                 ),
                 "latitude": latitude,
                 "longitude": longitude,
+                "timezone": checkpoint_timezone_name,
                 "forecast": checkpoint_forecast,
             })
 
@@ -349,7 +389,8 @@ def weather_forecast(request):
             "message": "48-hour departure-based weather forecast loaded successfully.",
             "load_weight": load_weight,
             "forecast_hours": 49,
-            "departure_time": departure_time,
+            "departure_time": selected_departure.isoformat(),
+            "origin_timezone": origin_timezone_name,
             "data": forecast_results,
         })
 

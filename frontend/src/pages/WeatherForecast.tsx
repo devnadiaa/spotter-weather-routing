@@ -139,6 +139,7 @@ function WeatherForecast() {
   const [route, setRoute] = useState<RouteData | null>(null)
   const [loadWeight, setLoadWeight] = useState(0)
   const [departureDateTime, setDepartureDateTime] = useState('')
+  const [originTimezone, setOriginTimezone] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -183,6 +184,7 @@ function WeatherForecast() {
         )
 
         setForecastData(response.data)
+        setOriginTimezone(response.origin_timezone || '')
         setForecastHour(0)
       } catch (error) {
         setError(
@@ -208,7 +210,10 @@ function WeatherForecast() {
   const currentWeather = selectedForecasts[0]?.weather
 
   const weatherDate = currentWeather
-    ? formatForecastDate(currentWeather.time)
+    ? formatForecastDate(
+        currentWeather.time,
+        selectedForecasts[0]?.timezone
+      )
     : 'Forecast unavailable'
 
   const averageRisk = selectedForecasts.length > 0
@@ -492,7 +497,7 @@ function WeatherForecast() {
                       {weatherDate}
                     </p>
                     <p className="mt-1 text-xs text-slate-500">
-                      Trip departure: {formatDepartureDate(departureDateTime)}
+                      Trip departure: {formatDepartureDate(departureDateTime, originTimezone)}
                     </p>
                   </div>
                   <RiskBadge risk={highestRisk} />
@@ -666,16 +671,44 @@ function WeatherForecast() {
   )
 }
 
-function formatForecastDate(value: string) {
-  return new Date(value).toLocaleString()
+function formatForecastDate(value: string, timezone?: string) {
+  const date = new Date(value)
+
+  if (Number.isNaN(date.getTime())) {
+    return 'Forecast unavailable'
+  }
+
+  try {
+    return date.toLocaleString('en-US', {
+      timeZone: timezone || undefined,
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    })
+  } catch {
+    return date.toLocaleString()
+  }
 }
 
-function formatDepartureDate(value: string) {
+function formatDepartureDate(value: string, timezone?: string) {
   if (!value) {
     return 'Unavailable'
   }
 
-  return new Date(value).toLocaleString()
+  const date = new Date(value)
+
+  if (Number.isNaN(date.getTime())) {
+    return 'Unavailable'
+  }
+
+  try {
+    return date.toLocaleString('en-US', {
+      timeZone: timezone || undefined,
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    })
+  } catch {
+    return date.toLocaleString()
+  }
 }
 
 function getRiskValue(risk: string) {
