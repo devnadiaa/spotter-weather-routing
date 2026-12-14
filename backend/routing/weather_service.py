@@ -9,6 +9,7 @@ BASE_URL = "https://api.open-meteo.com/v1/forecast"
 CACHE_TIMEOUT = 21600
 STALE_CACHE_TIMEOUT = 86400
 MAX_RETRIES = 2
+BATCH_SIZE = 5
 REQUEST_LOCK = threading.Lock()
 
 
@@ -18,7 +19,7 @@ def make_weather_request(params):
             response = requests.get(
                 BASE_URL,
                 params=params,
-                timeout=10,
+                timeout=15,
             )
 
             if response.status_code == 429:
@@ -71,16 +72,76 @@ def parse_weather_data(data):
     }
 
 
+def get_location_key(location):
+    latitude = round(float(location["latitude"]), 3)
+    longitude = round(float(location["longitude"]), 3)
+
+    return f"weather_{latitude}_{longitude}"
+
+
+def fetch_weather_batch(location_items):
+    params = {
+        "latitude": ",".join(
+            str(item[1]["latitude"])
+            for item in location_items
+        ),
+        "longitude": ",".join(
+            str(item[1]["longitude"])
+            for item in location_items
+        ),
+        "hourly": (
+            "temperature_2m,"
+            "wind_speed_10m,"
+            "precipitation,"
+            "snowfall"
+        ),
+        "forecast_days": 3,
+        "wind_speed_unit": "mph",
+        "precipitation_unit": "inch",
+        "timezone": "auto",
+    }
+
+    data = make_weather_request(params)
+
+    if isinstance(data, dict):
+        data = [data]
+
+    if len(data) != len(location_items):
+        raise ValueError(
+            "Weather forecast data is incomplete."
+        )
+
+    results = {}
+
+    for (key, _), weather_item in zip(location_items, data):
+        weather_data = parse_weather_data(weather_item)
+
+        cache.set(
+            key,
+            weather_data,
+            CACHE_TIMEOUT
+        )
+
+        cache.set(
+            f"{key}_stale",
+            weather_data,
+            STALE_CACHE_TIMEOUT
+        )
+
+        results[key] = weather_data
+
+    return results
+
+
 def get_weather_forecasts(locations):
     results = {}
     missing_locations = {}
 
     for location in locations:
-        latitude = round(float(location["latitude"]), 3)
-        longitude = round(float(location["longitude"]), 3)
+        key = get_location_key(location)
 
-        key = f"weather_{latitude}_{longitude}"
-        stale_key = f"{key}_stale"
+        if key in results or key in missing_locations:
+            continue
 
         cached_data = cache.get(key)
 
@@ -88,64 +149,32 @@ def get_weather_forecasts(locations):
             results[key] = cached_data
         else:
             missing_locations[key] = {
-                "latitude": latitude,
-                "longitude": longitude,
+                "latitude": round(
+                    float(location["latitude"]), 3
+                ),
+                "longitude": round(
+                    float(location["longitude"]), 3
+                ),
             }
 
-    if missing_locations:
-        location_items = list(missing_locations.items())
+    location_items = list(missing_locations.items())
 
-        params = {
-            "latitude": ",".join(
-                str(item[1]["latitude"])
-                for item in location_items
-            ),
-            "longitude": ",".join(
-                str(item[1]["longitude"])
-                for item in location_items
-            ),
-            "hourly": (
-                "temperature_2m,"
-                "wind_speed_10m,"
-                "precipitation,"
-                "snowfall"
-            ),
-            "forecast_days": 3,
-            "wind_speed_unit": "mph",
-            "precipitation_unit": "inch",
-            "timezone": "auto",
-        }
+    for start in range(0, len(location_items), BATCH_SIZE):
+        batch = location_items[
+            start:start + BATCH_SIZE
+        ]
 
         try:
-            data = make_weather_request(params)
+            batch_results = fetch_weather_batch(batch)
+            results.update(batch_results)
 
-            if isinstance(data, dict):
-                data = [data]
-
-            if len(data) != len(location_items):
-                raise ValueError(
-                    "Weather forecast data is incomplete."
-                )
-
-            for (key, _), weather_item in zip(location_items, data):
-                weather_data = parse_weather_data(weather_item)
-
-                cache.set(
-                    key,
-                    weather_data,
-                    CACHE_TIMEOUT
-                )
-
-                cache.set(
-                    f"{key}_stale",
-                    weather_data,
-                    STALE_CACHE_TIMEOUT
-                )
-
-                results[key] = weather_data
-
-        except (requests.exceptions.RequestException, ValueError):
-            for key, _ in location_items:
+        except (
+            requests.exceptions.RequestException,
+            ValueError,
+            KeyError,
+            IndexError,
+        ):
+            for key, _ in batch:
                 stale_data = cache.get(f"{key}_stale")
 
                 if stale_data:
@@ -154,10 +183,7 @@ def get_weather_forecasts(locations):
                     raise
 
     return [
-        results[
-            f"weather_{round(float(location['latitude']), 3)}_"
-            f"{round(float(location['longitude']), 3)}"
-        ]
+        results[get_location_key(location)]
         for location in locations
     ]
 
