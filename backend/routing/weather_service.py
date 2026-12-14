@@ -425,7 +425,7 @@ def fetch_weatherapi_weather(latitude, longitude):
         params={
             "key": WEATHERAPI_KEY,
             "q": f"{latitude},{longitude}",
-            "days": 3,
+            "days": 4,
             "aqi": "no",
             "alerts": "no",
         },
