@@ -1,36 +1,14 @@
 import requests
 
+from django.core.cache import cache
+
 
 BASE_URL = "https://api.open-meteo.com/v1/forecast"
+CACHE_TIMEOUT = 1800
 
 
-def get_weather_forecast(latitude, longitude):
-    params = {
-        "latitude": latitude,
-        "longitude": longitude,
-        "hourly": (
-            "temperature_2m,"
-            "wind_speed_10m,"
-            "precipitation,"
-            "snowfall"
-        ),
-        "forecast_days": 7,
-        "wind_speed_unit": "mph",
-        "precipitation_unit": "inch",
-        "timezone": "auto",
-    }
-
-    response = requests.get(
-        BASE_URL,
-        params=params,
-        timeout=30,
-    )
-
-    response.raise_for_status()
-
-    data = response.json()
+def parse_weather_data(data):
     hourly = data.get("hourly", {})
-
     times = hourly.get("time", [])
 
     if not times:
@@ -55,6 +33,99 @@ def get_weather_forecast(latitude, longitude):
         "timezone": data.get("timezone"),
         "forecast": forecast,
     }
+
+
+def get_weather_forecasts(locations):
+    results = {}
+    missing_locations = {}
+
+    for location in locations:
+        latitude = round(float(location["latitude"]), 3)
+        longitude = round(float(location["longitude"]), 3)
+
+        key = f"weather_{latitude}_{longitude}"
+
+        cached_data = cache.get(key)
+
+        if cached_data:
+            results[key] = cached_data
+        else:
+            missing_locations[key] = {
+                "latitude": latitude,
+                "longitude": longitude,
+            }
+
+    if missing_locations:
+        location_items = list(missing_locations.items())
+
+        params = {
+            "latitude": ",".join(
+                str(item[1]["latitude"])
+                for item in location_items
+            ),
+            "longitude": ",".join(
+                str(item[1]["longitude"])
+                for item in location_items
+            ),
+            "hourly": (
+                "temperature_2m,"
+                "wind_speed_10m,"
+                "precipitation,"
+                "snowfall"
+            ),
+            "forecast_days": 7,
+            "wind_speed_unit": "mph",
+            "precipitation_unit": "inch",
+            "timezone": "auto",
+        }
+
+        response = requests.get(
+            BASE_URL,
+            params=params,
+            timeout=60,
+        )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+        if isinstance(data, dict):
+            data = [data]
+
+        if len(data) != len(location_items):
+            raise ValueError(
+                "Weather forecast data is incomplete."
+            )
+
+        for (key, _), weather_item in zip(location_items, data):
+            weather_data = parse_weather_data(weather_item)
+
+            cache.set(
+                key,
+                weather_data,
+                CACHE_TIMEOUT
+            )
+
+            results[key] = weather_data
+
+    return [
+        results[
+            f"weather_{round(float(location['latitude']), 3)}_"
+            f"{round(float(location['longitude']), 3)}"
+        ]
+        for location in locations
+    ]
+
+
+def get_weather_forecast(latitude, longitude):
+    results = get_weather_forecasts([
+        {
+            "latitude": latitude,
+            "longitude": longitude,
+        }
+    ])
+
+    return results[0]
 
 
 def get_weather_at_eta(weather_data, eta):

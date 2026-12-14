@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from math import radians, sin, cos, sqrt, atan2
 
-from .weather_service import get_weather_forecast, get_weather_at_eta
+from .weather_service import get_weather_forecasts, get_weather_at_eta
 from .risk_engine import calculate_weather_risk
 
 
@@ -174,9 +174,24 @@ def analyze_route_weather(
     total_distance = route["distance_meters"]
     total_travel_seconds = route["travel_time_seconds"]
 
+    weather_locations = [
+        {
+            "latitude": checkpoint["latitude"],
+            "longitude": checkpoint["longitude"],
+        }
+        for checkpoint in checkpoints
+    ]
+
+    weather_forecasts = get_weather_forecasts(
+        weather_locations
+    )
+
     results = []
 
-    for checkpoint in checkpoints:
+    for checkpoint, weather_data in zip(
+        checkpoints,
+        weather_forecasts
+    ):
         distance_meters = (
             checkpoint["distance_miles"] * MILES_TO_METERS
         )
@@ -188,11 +203,6 @@ def analyze_route_weather(
 
         eta = departure_datetime + timedelta(
             seconds=total_travel_seconds * progress
-        )
-
-        weather_data = get_weather_forecast(
-            checkpoint["latitude"],
-            checkpoint["longitude"]
         )
 
         weather = get_weather_at_eta(
