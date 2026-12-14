@@ -7,7 +7,7 @@ function Navbar() {
   const [menuOpen, setMenuOpen] = useState(false)
 
   const navLinks = [
-    { name: 'Home', path: '/' },
+    { name: 'Dashboard', path: '/' },
     { name: 'Plan a Trip', path: '/plan-trip' },
     { name: 'Route Analysis', path: '/route-analysis' },
     { name: 'Weather', path: '/weather' },
@@ -28,7 +28,6 @@ function Navbar() {
   return (
     <header className="sticky top-0 z-50 border-b border-slate-200 bg-white shadow-sm">
       <nav className="mx-auto flex max-w-[1600px] items-center justify-between px-5 py-3 lg:px-8">
-
         <NavLink to="/" onClick={closeMenu}>
           <img
             src={logo}
@@ -55,6 +54,7 @@ function Navbar() {
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
             <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500" />
           </span>
+
           <span className="text-xs font-bold text-emerald-700">
             System Ready
           </span>
@@ -88,6 +88,7 @@ function Navbar() {
 
             <div className="mt-2 flex items-center gap-2 rounded-xl border border-emerald-100 bg-emerald-50 px-4 py-3">
               <Activity size={17} className="text-emerald-600" />
+
               <span className="text-xs font-bold text-emerald-700">
                 System Ready
               </span>

@@ -22,15 +22,15 @@ function Dashboard() {
   const stats = [
     {
       title: 'Route Options',
-      value: '03',
-      description: 'Alternative truck routes',
+      value: 'Up to 3',
+      description: 'Primary route and available alternatives',
       icon: Route,
       color: 'bg-blue-50 text-blue-600',
     },
     {
       title: 'Weather Factors',
       value: '03',
-      description: 'Wind, rain and snowfall',
+      description: 'Wind, rainfall and snowfall',
       icon: CloudSun,
       color: 'bg-violet-50 text-violet-600',
     },
@@ -44,7 +44,7 @@ function Dashboard() {
     {
       title: 'Checkpoint Intervals',
       value: '10 / 25 / 50',
-      description: 'Miles between checkpoints',
+      description: 'Available intervals in miles',
       icon: MapPin,
       color: 'bg-orange-50 text-orange-600',
     },
@@ -100,7 +100,7 @@ function Dashboard() {
       icon: Map,
       title: 'Weather Heatmap',
       description:
-        'Visualize route conditions and weather risks along the journey with an interactive map and forecast timeline.',
+        'Visualize route conditions and weather risks along the corridor with an interactive map and forecast timeline.',
       color: 'bg-rose-50 text-rose-600',
       hover: 'group-hover:bg-rose-600',
       label: 'Interactive Map',
@@ -179,9 +179,9 @@ function Dashboard() {
             </div>
 
             <h1 className="mt-7 max-w-2xl text-4xl font-extrabold leading-[1.15] tracking-tight text-white sm:text-5xl lg:text-6xl">
-              Navigate Smarter.
+              Your Journey
               <span className="mt-2 block bg-gradient-to-r from-blue-300 via-sky-300 to-violet-300 bg-clip-text text-transparent">
-                Drive Safer.
+                at a Glance.
               </span>
             </h1>
 
@@ -271,11 +271,11 @@ function Dashboard() {
             </div>
 
             <h2 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-              Platform Overview
+              Dashboard Overview
             </h2>
 
             <p className="mt-2 text-sm text-slate-500">
-              Key capabilities that power safer truck journeys.
+              Everything you need to plan and evaluate a safer truck journey.
             </p>
           </div>
 
