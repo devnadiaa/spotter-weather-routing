@@ -21,6 +21,23 @@ import {
 } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
 
+type RiskFactorName = 'wind' | 'rainfall' | 'snowfall'
+
+type CheckpointData = {
+  checkpoint_number: number
+  latitude: number
+  longitude: number
+  distance_miles: number
+  eta: string
+  overall_risk: string
+  risk_details?: Partial<Record<RiskFactorName, string>>
+  weather?: {
+    wind_speed?: number | string | null
+    rainfall?: number | string | null
+    snowfall?: number | string | null
+  }
+}
+
 type RouteData = {
   route_id: number
   route_name: string
@@ -29,7 +46,7 @@ type RouteData = {
   travel_time_seconds: number
   traffic_delay_seconds: number
   points: { lat: number; lon: number }[]
-  checkpoints: any[]
+  checkpoints: CheckpointData[]
   risk_summary: {
     severe_checkpoints: number
     high_checkpoints: number
@@ -114,7 +131,10 @@ function getRiskValue(risk: string) {
   return values[risk] || 0
 }
 
-function getMaximumRisk(checkpoints: any[], factor: string) {
+function getMaximumRisk(
+  checkpoints: CheckpointData[],
+  factor: RiskFactorName
+) {
   const risks = checkpoints.map((checkpoint) => {
     const details = checkpoint.risk_details || {}
     return details[factor] || 'Low'
@@ -127,7 +147,10 @@ function getMaximumRisk(checkpoints: any[], factor: string) {
   }, 'Low')
 }
 
-function getMaximumWeatherValue(checkpoints: any[], field: string) {
+function getMaximumWeatherValue(
+  checkpoints: CheckpointData[],
+  field: 'wind_speed' | 'rainfall' | 'snowfall'
+) {
   const values = checkpoints.map((checkpoint) => {
     return Number(checkpoint.weather?.[field] || 0)
   })
