@@ -324,6 +324,20 @@ def weather_forecast(request):
                     break
 
             if start_index is None:
+                logger.error(
+                    "Weather forecast start time unavailable | "
+                    "Checkpoint: %s | Latitude: %s | Longitude: %s | "
+                    "Source: %s | Timezone: %s | "
+                    "Departure: %s | Forecast records: %s",
+                    checkpoint.get("checkpoint_number"),
+                    latitude,
+                    longitude,
+                    weather_data.get("source", "Unknown"),
+                    checkpoint_timezone_name,
+                    departure_hour.isoformat(),
+                    len(hourly_data)
+                )
+
                 raise ValueError(
                     "Weather forecast is unavailable for the selected departure time."
                 )
@@ -333,6 +347,37 @@ def weather_forecast(request):
             ]
 
             if len(hourly_forecasts) < 49:
+                first_forecast = (
+                    hourly_data[0].get("time")
+                    if hourly_data else None
+                )
+
+                last_forecast = (
+                    hourly_data[-1].get("time")
+                    if hourly_data else None
+                )
+
+                logger.error(
+                    "48-hour Forecast Validation Failed | "
+                    "Checkpoint: %s | Latitude: %s | Longitude: %s | "
+                    "Source: %s | Timezone: %s | "
+                    "Expected: 49 | Found: %s | "
+                    "Start Index: %s | Total Records: %s | "
+                    "Departure: %s | First Forecast: %s | "
+                    "Last Forecast: %s",
+                    checkpoint.get("checkpoint_number"),
+                    latitude,
+                    longitude,
+                    weather_data.get("source", "Unknown"),
+                    checkpoint_timezone_name,
+                    len(hourly_forecasts),
+                    start_index,
+                    len(hourly_data),
+                    departure_hour.isoformat(),
+                    first_forecast,
+                    last_forecast
+                )
+
                 raise ValueError(
                     "The complete 48-hour forecast is unavailable for the selected departure time."
                 )
