@@ -90,43 +90,135 @@ function HeatmapLayer({ points }: { points: HeatPoint[] }) {
   const map = useMap()
 
   useEffect(() => {
-    const heatGroup = L.layerGroup()
+    const canvas = L.DomUtil.create(
+      'canvas',
+      'leaflet-weather-heatmap'
+    ) as HTMLCanvasElement
 
-    points.forEach(([latitude, longitude, intensity]) => {
-      const color = intensity >= 0.8
-        ? '#ef4444'
-        : intensity >= 0.6
-          ? '#f97316'
-          : intensity >= 0.4
-            ? '#eab308'
-            : '#10b981'
+    const context = canvas.getContext('2d')
 
-      L.circleMarker([latitude, longitude], {
-        radius: 30,
-        stroke: false,
-        fillColor: color,
-        fillOpacity: 0.10 + intensity * 0.12,
-      }).addTo(heatGroup)
+    if (context === null) {
+      return
+    }
 
-      L.circleMarker([latitude, longitude], {
-        radius: 19,
-        stroke: false,
-        fillColor: color,
-        fillOpacity: 0.16 + intensity * 0.16,
-      }).addTo(heatGroup)
+    const pane = map.getPanes().overlayPane
 
-      L.circleMarker([latitude, longitude], {
-        radius: 10,
-        stroke: false,
-        fillColor: color,
-        fillOpacity: 0.25 + intensity * 0.25,
-      }).addTo(heatGroup)
-    })
+    canvas.style.position = 'absolute'
+    canvas.style.pointerEvents = 'none'
+    canvas.style.zIndex = '250'
 
-    heatGroup.addTo(map)
+    pane.appendChild(canvas)
+
+    const drawHeatmap = () => {
+      const size = map.getSize()
+      const topLeft = map.containerPointToLayerPoint([0, 0])
+
+      canvas.width = size.x
+      canvas.height = size.y
+
+      L.DomUtil.setPosition(canvas, topLeft)
+
+      context.clearRect(0, 0, size.x, size.y)
+      context.globalCompositeOperation = 'lighter'
+
+      points.forEach(([latitude, longitude, intensity]) => {
+        const position = map
+          .latLngToLayerPoint([latitude, longitude])
+          .subtract(topLeft)
+
+        const color = intensity >= 0.8
+          ? '239, 68, 68'
+          : intensity >= 0.6
+            ? '249, 115, 22'
+            : intensity >= 0.4
+              ? '234, 179, 8'
+              : '16, 185, 129'
+
+        const radius = 75
+        const opacity = 0.18 + intensity * 0.16
+
+        const gradient = context.createRadialGradient(
+          position.x,
+          position.y,
+          0,
+          position.x,
+          position.y,
+          radius
+        )
+
+        gradient.addColorStop(
+          0,
+          `rgba(${color}, ${opacity})`
+        )
+
+        gradient.addColorStop(
+          0.35,
+          `rgba(${color}, ${opacity * 0.7})`
+        )
+
+        gradient.addColorStop(
+          0.7,
+          `rgba(${color}, ${opacity * 0.25})`
+        )
+
+        gradient.addColorStop(
+          1,
+          `rgba(${color}, 0)`
+        )
+
+        context.fillStyle = gradient
+
+        context.beginPath()
+        context.arc(
+          position.x,
+          position.y,
+          radius,
+          0,
+          Math.PI * 2
+        )
+        context.fill()
+      })
+
+      context.globalCompositeOperation = 'source-over'
+    }
+
+    drawHeatmap()
+
+    map.on('moveend', drawHeatmap)
+    map.on('zoomend', drawHeatmap)
+    map.on('resize', drawHeatmap)
 
     return () => {
-      map.removeLayer(heatGroup)
+      map.off('moveend', drawHeatmap)
+      map.off('zoomend', drawHeatmap)
+      map.off('resize', drawHeatmap)
+
+      if (pane.contains(canvas)) {
+        pane.removeChild(canvas)
+      }
+    }
+  }, [map, points])
+
+  return null
+}
+
+function FitMapBounds({
+  points,
+}: {
+  points: [number, number][]
+}) {
+  const map = useMap()
+
+  useEffect(() => {
+    if (points.length > 1) {
+      const bounds = L.latLngBounds(points)
+
+      map.fitBounds(bounds, {
+        padding: [40, 40],
+        maxZoom: 8,
+      })
+    } else if (points.length === 1) {
+      map.setView(points[0], 8)
     }
   }, [map, points])
 
@@ -243,6 +335,16 @@ function WeatherForecast() {
       getRiskIntensity(checkpoint.weather.overall_risk),
     ]
   )
+
+  const mapBoundsPoints: [number, number][] = [
+    ...routeCoordinates,
+    ...selectedForecasts.map(
+      (checkpoint) => [
+        checkpoint.latitude,
+        checkpoint.longitude,
+      ] as [number, number]
+    ),
+  ]
 
   const mapCenter: [number, number] = selectedForecasts.length > 0
     ? [
@@ -583,6 +685,8 @@ function WeatherForecast() {
                   attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
                   url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                 />
+
+                <FitMapBounds points={mapBoundsPoints} />
 
                 <HeatmapLayer points={heatmapPoints} />
 
