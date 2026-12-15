@@ -241,10 +241,12 @@ def analyze_route_weather(
             eta
         )
 
-        local_eta = get_checkpoint_local_eta(
-            eta,
-            weather_data
-        )
+        try:
+           origin_timezone_object = ZoneInfo(origin_timezone)
+        except Exception:
+           origin_timezone_object = timezone.utc
+
+        local_eta = eta.astimezone(origin_timezone_object)
 
         risk = calculate_weather_risk(
             {
@@ -258,6 +260,7 @@ def analyze_route_weather(
         results.append({
             **checkpoint,
             "eta": local_eta.isoformat(),
+            "origin_timezone": origin_timezone,
             "weather": weather,
             "overall_risk": risk["overall_risk"],
             "risk_details": risk["risk_details"],
@@ -388,6 +391,11 @@ def analyze_multiple_routes_weather(
         origin_timezone
     )
 
+    try:
+        origin_timezone_object = ZoneInfo(origin_timezone)
+    except Exception:
+        origin_timezone_object = timezone.utc
+
     analyzed_routes = []
     forecast_index = 0
 
@@ -426,10 +434,7 @@ def analyze_multiple_routes_weather(
                 eta
             )
 
-            local_eta = get_checkpoint_local_eta(
-                eta,
-                weather_data
-            )
+            local_eta = eta.astimezone(origin_timezone_object)
 
             risk = calculate_weather_risk(
                 {
@@ -443,6 +448,7 @@ def analyze_multiple_routes_weather(
             results.append({
                 **checkpoint,
                 "eta": local_eta.isoformat(),
+                "origin_timezone": origin_timezone,
                 "weather": weather,
                 "overall_risk": risk["overall_risk"],
                 "risk_details": risk["risk_details"],

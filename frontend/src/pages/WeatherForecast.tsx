@@ -184,6 +184,7 @@ function WeatherForecast() {
         )
 
         setForecastData(response.data)
+        setDepartureDateTime(response.departure_time)
         setOriginTimezone(response.origin_timezone || '')
         setForecastHour(0)
       } catch (error) {

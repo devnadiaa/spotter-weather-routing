@@ -29,6 +29,7 @@ type CheckpointData = {
   longitude: number
   distance_miles: number
   eta: string
+  origin_timezone?: string
   overall_risk: string
   risk_details?: Partial<Record<RiskFactorName, string>>
   weather?: {
@@ -708,7 +709,9 @@ function RouteAnalysis() {
                     </td>
 
                     <td className="px-5 py-4 text-sm text-slate-600">
-                      {new Date(checkpoint.eta).toLocaleString()}
+                     {new Date(checkpoint.eta).toLocaleString('en-US', {
+                     timeZone: checkpoint.origin_timezone || 'UTC',
+                    })}
                     </td>
 
                     <td className="px-5 py-4 text-sm text-slate-600">

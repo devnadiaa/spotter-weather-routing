@@ -200,7 +200,7 @@ def get_location_key(location):
     latitude = round(float(location["latitude"]), 3)
     longitude = round(float(location["longitude"]), 3)
 
-    return f"weather_v2_{latitude}_{longitude}"
+    return f"weather_v3_{latitude}_{longitude}"
 
 
 def save_weather_cache(key, weather_data):
@@ -342,7 +342,7 @@ def fetch_nws_weather(latitude, longitude):
 
     forecast = []
 
-    for period in hourly_periods[:72]:
+    for period in hourly_periods:
         start_time = datetime.fromisoformat(
             period["startTime"]
         )
