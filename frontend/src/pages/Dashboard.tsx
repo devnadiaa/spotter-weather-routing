@@ -1,4 +1,5 @@
-import { Link } from 'react-router-dom'
+import { useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   Activity,
   ArrowRight,
@@ -16,9 +17,92 @@ import {
   Map,
   CheckCircle2,
   Sparkles,
+  History,
+  CalendarDays,
+  Eye,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react'
 
+interface TripData {
+  origin: string
+  destination: string
+  departureDateTime: string
+  loadWeight: number
+  checkpointInterval: number
+}
+
+interface TripHistoryItem {
+  id: number
+  savedAt: string
+  trip: TripData
+  results: unknown
+}
+
 function Dashboard() {
+  const navigate = useNavigate()
+  const [showAllTrips, setShowAllTrips] = useState(false)
+
+  const [tripHistory] = useState<TripHistoryItem[]>(() => {
+    try {
+      const storedHistory = localStorage.getItem(
+        'spotterroute-trip-history'
+      )
+
+      const parsedHistory = storedHistory
+        ? JSON.parse(storedHistory)
+        : []
+
+      if (Array.isArray(parsedHistory)) {
+        return parsedHistory.filter(
+          (item) =>
+            item &&
+            item.trip &&
+            item.results &&
+            item.id &&
+            item.trip.origin &&
+            item.trip.destination
+        )
+      }
+
+      return []
+    } catch {
+      return []
+    }
+  })
+
+  const visibleTrips = showAllTrips
+    ? tripHistory
+    : tripHistory.slice(0, 3)
+
+  const handleViewTrip = (trip: TripHistoryItem) => {
+    sessionStorage.setItem(
+      'spotterroute-trip',
+      JSON.stringify(trip.trip)
+    )
+
+    sessionStorage.setItem(
+      'spotterroute-results',
+      JSON.stringify(trip.results)
+    )
+
+    navigate('/route-analysis')
+  }
+
+  const formatDate = (date: string) => {
+    const parsedDate = new Date(date)
+
+    if (Number.isNaN(parsedDate.getTime())) {
+      return 'Date unavailable'
+    }
+
+    return parsedDate.toLocaleDateString('en-US', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    })
+  }
+
   const stats = [
     {
       title: 'Route Options',
@@ -322,6 +406,187 @@ function Dashboard() {
             )
           })}
         </div>
+      </section>
+
+      <section>
+        <div className="mb-6 flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-blue-600">
+              <History size={15} />
+              Your Journey Records
+            </div>
+
+            <h2 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+              Previous Trips
+            </h2>
+
+            <p className="mt-2 text-sm text-slate-500">
+              Revisit your previous route analyses anytime.
+            </p>
+          </div>
+
+          {tripHistory.length > 0 && (
+            <span className="inline-flex w-fit items-center gap-2 rounded-full border border-blue-100 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700">
+              <History size={14} />
+              {tripHistory.length} Saved {tripHistory.length === 1 ? 'Trip' : 'Trips'}
+            </span>
+          )}
+        </div>
+
+        {tripHistory.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center shadow-sm">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-blue-50 text-blue-600">
+              <Route size={30} />
+            </div>
+
+            <h3 className="mt-5 text-lg font-bold text-slate-900">
+              No Previous Trips Yet
+            </h3>
+
+            <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-500">
+              Your completed route analyses will appear here. Plan your
+              first trip to start building your journey history.
+            </p>
+
+            <Link
+              to="/plan-trip"
+              className="mt-6 inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-5 py-3 text-sm font-bold text-white shadow-md transition hover:-translate-y-0.5 hover:shadow-lg"
+            >
+              <MapPin size={16} />
+              Plan Your First Trip
+              <ArrowRight size={16} />
+            </Link>
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
+              {visibleTrips.map((item) => (
+                <div
+                  key={item.id}
+                  className="group rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition duration-300 hover:-translate-y-1 hover:border-blue-200 hover:shadow-xl hover:shadow-slate-200/50"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="inline-flex items-center gap-2 rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700">
+                      <Route size={13} />
+                      Route Analysis
+                    </span>
+
+                    <span className="text-xs font-medium text-slate-400">
+                      #{item.id.toString().slice(-6)}
+                    </span>
+                  </div>
+
+                  <div className="mt-5 space-y-4">
+                    <div className="flex items-start gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                        <MapPin size={18} />
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                          Origin
+                        </p>
+
+                        <p className="mt-1 break-words text-sm font-bold text-slate-800">
+                          {item.trip.origin}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="ml-4 h-4 border-l-2 border-dashed border-slate-200" />
+
+                    <div className="flex items-start gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+                        <Navigation size={18} />
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                          Destination
+                        </p>
+
+                        <p className="mt-1 break-words text-sm font-bold text-slate-800">
+                          {item.trip.destination}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-5 grid grid-cols-2 gap-3 border-t border-slate-100 pt-4">
+                    <div className="rounded-xl bg-slate-50 p-3">
+                      <div className="flex items-center gap-2 text-slate-400">
+                        <CalendarDays size={14} />
+                        <span className="text-[10px] font-bold uppercase tracking-wider">
+                          Departure
+                        </span>
+                      </div>
+
+                      <p className="mt-2 text-xs font-bold text-slate-700">
+                        {formatDate(item.trip.departureDateTime)}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl bg-slate-50 p-3">
+                      <div className="flex items-center gap-2 text-slate-400">
+                        <Weight size={14} />
+                        <span className="text-[10px] font-bold uppercase tracking-wider">
+                          Truck Load
+                        </span>
+                      </div>
+
+                      <p className="mt-2 text-xs font-bold text-slate-700">
+                        {item.trip.loadWeight.toLocaleString()} lbs
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Saved On
+                      </p>
+
+                      <p className="mt-1 text-xs font-semibold text-slate-600">
+                        {formatDate(item.savedAt)}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleViewTrip(item)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition duration-300 hover:-translate-y-0.5 hover:shadow-lg"
+                    >
+                      <Eye size={15} />
+                      View Details
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {tripHistory.length > 3 && (
+              <div className="mt-7 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setShowAllTrips(!showAllTrips)}
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-6 py-3 text-sm font-bold text-slate-700 shadow-sm transition duration-300 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                >
+                  {showAllTrips ? (
+                    <>
+                      See Less
+                      <ChevronUp size={17} />
+                    </>
+                  ) : (
+                    <>
+                      See More ({tripHistory.length - 3} more)
+                      <ChevronDown size={17} />
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </>
+        )}
       </section>
 
       <section>

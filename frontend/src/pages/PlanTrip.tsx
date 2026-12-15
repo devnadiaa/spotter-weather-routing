@@ -45,6 +45,49 @@ function PlanTrip() {
         JSON.stringify(result)
       )
 
+      const storedHistory = localStorage.getItem(
+        'spotterroute-trip-history'
+      )
+
+      let tripHistory: {
+        id: number
+        savedAt: string
+        trip: TripData
+        results: typeof result
+      }[] = []
+
+      try {
+        const parsedHistory = storedHistory
+          ? JSON.parse(storedHistory)
+          : []
+
+        if (Array.isArray(parsedHistory)) {
+          tripHistory = parsedHistory
+        }
+      } catch {
+        tripHistory = []
+      }
+
+      const newTrip = {
+        id: Date.now(),
+        savedAt: new Date().toISOString(),
+        trip: tripData,
+        results: result,
+      }
+
+      const updatedHistory = [
+        newTrip,
+        ...tripHistory.filter(
+          (item) =>
+            JSON.stringify(item.trip) !== JSON.stringify(tripData)
+        ),
+      ].slice(0, 20)
+
+      localStorage.setItem(
+        'spotterroute-trip-history',
+        JSON.stringify(updatedHistory)
+      )
+
       navigate('/route-analysis')
     } catch (error) {
       setError(
